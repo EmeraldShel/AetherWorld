@@ -1,169 +1,135 @@
-
+import { collection, addDoc, query, where, orderBy, getDocs, deleteDoc, doc, limit } from 'firebase/firestore';
 import { getAuth, getDb } from '../firebaseConfig';
-import { collection, addDoc, query, where, orderBy, getDocs, deleteDoc, doc, limit } from "firebase/firestore";
-import { UniverseData } from '../types';
+import type { UniverseData } from '../types';
+import { appSession } from './session';
+import {
+  deleteLocalUniverse,
+  listLocalHistory,
+  listLocalSaved,
+  saveLocalFavorite,
+  saveLocalHistory,
+} from './persistence/localUniverses';
 
-// LOCAL STORAGE KEYS FOR DEMO MODE
-const LS_KEY = 'aether_demo_universes';
-
-// Helper to get local data
-const getLocalData = (): UniverseData[] => {
-  try {
-    return JSON.parse(localStorage.getItem(LS_KEY) || '[]');
-  } catch {
-    return [];
-  }
-};
-
-// Helper to set local data
-const setLocalData = (data: UniverseData[]) => {
-  localStorage.setItem(LS_KEY, JSON.stringify(data));
-};
-
+/**
+ * Persistence router: demo → localStorage; firebase → Firestore; no session → no-op / empty.
+ * Never keys off auth.currentUser for demo access.
+ */
 export const saveToHistory = async (universeData: UniverseData) => {
-  const auth = getAuth();
-  const db = getDb();
+  const session = appSession.getSession();
+  if (!session) return;
 
-  // DEMO MODE CHECK
-  if (auth?.currentUser?.uid === 'demo-archivist') {
-    const history = getLocalData();
-    const newItem: UniverseData = {
-        ...universeData,
-        id: `demo-${Date.now()}`,
-        userId: 'demo-archivist',
-        createdAt: Date.now(),
-        type: 'history'
-    };
-    // Add to front, limit to 20
-    const updated = [newItem, ...history].filter(i => i.type === 'history').slice(0, 20);
-    // Merge with saved items
-    const savedItems = history.filter(i => i.type === 'saved');
-    setLocalData([...savedItems, ...updated]);
+  if (session.kind === 'demo') {
+    saveLocalHistory(session.userId, universeData);
     return;
   }
 
+  const auth = getAuth();
+  const db = getDb();
   if (!db || !auth?.currentUser) return;
 
   try {
-    const dataToSave = {
-        ...universeData,
-        userId: auth.currentUser.uid,
-        createdAt: Date.now(),
-        type: 'history'
-    };
-    await addDoc(collection(db, "universes"), dataToSave);
+    await addDoc(collection(db, 'universes'), {
+      ...universeData,
+      userId: auth.currentUser.uid,
+      createdAt: Date.now(),
+      type: 'history',
+    });
   } catch (e) {
-    console.error("Error saving history:", e);
+    console.error('Error saving history:', e);
   }
 };
 
 export const saveToFavorites = async (universeData: UniverseData) => {
-    const auth = getAuth();
-    const db = getDb();
+  const session = appSession.getSession();
+  if (!session) throw new Error('User not logged in');
 
-    // DEMO MODE CHECK
-    if (auth?.currentUser?.uid === 'demo-archivist') {
-        const current = getLocalData();
-        const newItem: UniverseData = {
-            ...universeData,
-            id: `demo-save-${Date.now()}`,
-            userId: 'demo-archivist',
-            createdAt: Date.now(),
-            type: 'saved'
-        };
-        setLocalData([...current, newItem]);
-        return;
-    }
+  if (session.kind === 'demo') {
+    saveLocalFavorite(session.userId, universeData);
+    return;
+  }
 
-    if (!db || !auth?.currentUser) throw new Error("User not logged in");
+  const auth = getAuth();
+  const db = getDb();
+  if (!db || !auth?.currentUser) throw new Error('User not logged in');
 
-    try {
-      const dataToSave = {
-          ...universeData,
-          userId: auth.currentUser.uid,
-          createdAt: Date.now(),
-          type: 'saved'
-      };
-
-      await addDoc(collection(db, "universes"), dataToSave);
-    } catch (e) {
-      console.error("Error saving favorite:", e);
-      throw e;
-    }
+  try {
+    await addDoc(collection(db, 'universes'), {
+      ...universeData,
+      userId: auth.currentUser.uid,
+      createdAt: Date.now(),
+      type: 'saved',
+    });
+  } catch (e) {
+    console.error('Error saving favorite:', e);
+    throw e;
+  }
 };
 
 export const fetchUserHistory = async (): Promise<UniverseData[]> => {
-    const auth = getAuth();
-    const db = getDb();
+  const session = appSession.getSession();
+  if (!session) return [];
 
-    // DEMO MODE CHECK
-    if (auth?.currentUser?.uid === 'demo-archivist') {
-        const all = getLocalData();
-        return all
-            .filter(item => item.type === 'history')
-            .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-    }
+  if (session.kind === 'demo') {
+    return listLocalHistory(session.userId);
+  }
 
-    if (!db || !auth?.currentUser) return [];
+  const auth = getAuth();
+  const db = getDb();
+  if (!db || !auth?.currentUser) return [];
 
-    try {
-        const q = query(
-            collection(db, "universes"),
-            where("userId", "==", auth.currentUser.uid),
-            where("type", "==", "history"),
-            orderBy("createdAt", "desc"),
-            limit(20)
-        );
-
-        const querySnapshot = await getDocs(q);
-        return querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as UniverseData));
-    } catch (e) {
-        console.error("Error fetching history:", e);
-        return [];
-    }
+  try {
+    const q = query(
+      collection(db, 'universes'),
+      where('userId', '==', auth.currentUser.uid),
+      where('type', '==', 'history'),
+      orderBy('createdAt', 'desc'),
+      limit(20),
+    );
+    const querySnapshot = await getDocs(q);
+    return querySnapshot.docs.map((d) => ({ id: d.id, ...d.data() } as UniverseData));
+  } catch (e) {
+    console.error('Error fetching history:', e);
+    return [];
+  }
 };
 
 export const fetchUserSaved = async (): Promise<UniverseData[]> => {
-    const auth = getAuth();
-    const db = getDb();
+  const session = appSession.getSession();
+  if (!session) return [];
 
-    // DEMO MODE CHECK
-    if (auth?.currentUser?.uid === 'demo-archivist') {
-        const all = getLocalData();
-        return all
-            .filter(item => item.type === 'saved')
-            .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-    }
+  if (session.kind === 'demo') {
+    return listLocalSaved(session.userId);
+  }
 
-    if (!db || !auth?.currentUser) return [];
+  const auth = getAuth();
+  const db = getDb();
+  if (!db || !auth?.currentUser) return [];
 
-    try {
-        const q = query(
-            collection(db, "universes"),
-            where("userId", "==", auth.currentUser.uid),
-            where("type", "==", "saved"),
-            orderBy("createdAt", "desc")
-        );
-
-        const querySnapshot = await getDocs(q);
-        return querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as UniverseData));
-    } catch (e) {
-        console.error("Error fetching saved:", e);
-        return [];
-    }
+  try {
+    const q = query(
+      collection(db, 'universes'),
+      where('userId', '==', auth.currentUser.uid),
+      where('type', '==', 'saved'),
+      orderBy('createdAt', 'desc'),
+    );
+    const querySnapshot = await getDocs(q);
+    return querySnapshot.docs.map((d) => ({ id: d.id, ...d.data() } as UniverseData));
+  } catch (e) {
+    console.error('Error fetching saved:', e);
+    return [];
+  }
 };
 
 export const deleteUniverse = async (docId: string) => {
-    const db = getDb();
+  const session = appSession.getSession();
+  if (!session) return;
 
-    // DEMO MODE CHECK
-    if (docId.startsWith('demo-')) {
-        const all = getLocalData();
-        const filtered = all.filter(item => item.id !== docId);
-        setLocalData(filtered);
-        return;
-    }
+  if (session.kind === 'demo') {
+    deleteLocalUniverse(session.userId, docId);
+    return;
+  }
 
-    if (!db) return;
-    await deleteDoc(doc(db, "universes", docId));
+  const db = getDb();
+  if (!db) return;
+  await deleteDoc(doc(db, 'universes', docId));
 };

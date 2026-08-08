@@ -7,7 +7,7 @@ import { getContrastColor, getReadableTextColor } from '../utils/color';
 import { useSmartImage } from '../hooks/useSmartImage';
 import { TRANSLATIONS } from '../utils/translations';
 import { saveToFavorites } from '../services/firebaseService';
-import { getAuth } from '../firebaseConfig';
+import { appSession, hasAppAccess } from '../services/session';
 import { isSafeHttpUrl, openSafeUrl } from '../utils/urls';
 
 interface UniverseViewProps {
@@ -58,18 +58,18 @@ export const UniverseView: React.FC<UniverseViewProps> = ({ data, onReset, logoS
   };
 
   const handleSave = async () => {
-    if (!getAuth()?.currentUser) {
-        alert("Please sign in to save universes.");
-        return;
+    if (!hasAppAccess(appSession.getSession())) {
+      alert('Please sign in to save universes.');
+      return;
     }
     setIsSaving(true);
     try {
-        await saveToFavorites(data);
-        setIsSaved(true);
+      await saveToFavorites(data);
+      setIsSaved(true);
     } catch (e) {
-        console.error(e);
+      console.error(e);
     } finally {
-        setIsSaving(false);
+      setIsSaving(false);
     }
   };
 

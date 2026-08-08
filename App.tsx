@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from 'react';
-import { User as UserIcon, LogOut, Clock, Bookmark, Sparkles } from 'lucide-react';
-import { onAuthStateChanged, signOut, User } from 'firebase/auth';
-import { getAuth } from './firebaseConfig';
+import React, { useEffect, useState } from 'react';
+import { User as UserIcon, LogOut, Clock, Bookmark } from 'lucide-react';
+import { onAuthStateChanged, signOut as firebaseSignOut } from 'firebase/auth';
+import { getAuth, isFirebaseAvailable } from './firebaseConfig';
 import { UniverseInput } from './components/UniverseInput';
 import { LoadingScreen } from './components/LoadingScreen';
 import { UniverseView } from './components/UniverseView';
@@ -13,6 +13,8 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { UniverseData, ResearchData, Language } from './types';
 import { generateUniverseData, generateResearch, ApiProviderError } from './services/ai';
 import { saveToHistory } from './services/firebaseService';
+import { appSession, hasAppAccess } from './services/session';
+import { useAppSession } from './hooks/useAppSession';
 
 const App: React.FC = () => {
   const [stage, setStage] = useState<'input' | 'loading' | 'research_view' | 'view'>('input');
@@ -21,56 +23,44 @@ const App: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [language, setLanguage] = useState<Language>('en');
 
-  // Auth & UI State
-  const [user, setUser] = useState<User | null>(null);
+  const { session, isFirebaseConfigured, enterDemoMode, signOut, hasAccess } = useAppSession();
+  const [demoBusy, setDemoBusy] = useState(false);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [isDashboardOpen, setIsDashboardOpen] = useState(false);
   const [dashboardTab, setDashboardTab] = useState<'history' | 'saved'>('history');
 
   const LOGO_SRC = '/aetherworld.png';
 
-  // Auth Listener
+  // Optional Firebase listener — never required for demo access.
   useEffect(() => {
+    if (!isFirebaseConfigured || !isFirebaseAvailable()) return;
     const auth = getAuth();
     if (!auth) return;
-    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
-      // If we are not using the demo user, update normally
-      if (user?.uid !== 'demo-archivist') {
-          setUser(currentUser);
+
+    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+      if (firebaseUser) {
+        appSession.setFirebaseSession({
+          userId: firebaseUser.uid,
+          displayName: firebaseUser.displayName,
+          email: firebaseUser.email,
+        });
+        return;
       }
+      // Do not clear a local demo session when Firebase reports signed-out.
+      appSession.clearFirebaseSession();
     });
     return () => unsubscribe();
-  }, [user]);
+  }, [isFirebaseConfigured]);
 
-  // Handle Demo Login
   const handleDemoLogin = () => {
-    // Inject a fake user object that matches the Firebase User interface structure mostly
-    const demoUser = {
-        uid: 'demo-archivist',
-        email: 'archivist@mail.com',
-        displayName: 'Archivist',
-        emailVerified: true,
-        isAnonymous: false,
-        metadata: {},
-        providerData: [],
-        refreshToken: '',
-        tenantId: null,
-        delete: async () => {},
-        getIdToken: async () => 'demo-token',
-        getIdTokenResult: async () => ({} as any),
-        reload: async () => {},
-        toJSON: () => ({}),
-        phoneNumber: null,
-        photoURL: null,
-    } as unknown as User;
-
-    // We hack the auth.currentUser to make service calls work synchronously in this session
-    const auth = getAuth();
-    if (auth) {
-        // @ts-ignore
-        auth.currentUser = demoUser;
+    if (demoBusy) return;
+    setDemoBusy(true);
+    try {
+      enterDemoMode();
+      setIsAuthModalOpen(false);
+    } finally {
+      setDemoBusy(false);
     }
-    setUser(demoUser);
   };
 
   const handleGenerate = async (prompt: string, mode: 'concept' | 'research') => {
@@ -82,9 +72,8 @@ const App: React.FC = () => {
         setUniverseData(data);
         setStage('view');
 
-        // Auto-save to history if logged in
-        if (user) {
-            saveToHistory(data);
+        if (hasAppAccess(appSession.getSession())) {
+          saveToHistory(data);
         }
       } else {
         const rData = await generateResearch(prompt, language);
@@ -107,7 +96,7 @@ const App: React.FC = () => {
 
     setStage('loading');
 
-    let compositePrompt = "";
+    let compositePrompt = '';
 
     if (customConstraints) {
       compositePrompt = `Create a universe based on ${researchData.subject}.
@@ -126,12 +115,12 @@ const App: React.FC = () => {
       setUniverseData(data);
       setStage('view');
 
-      if (user) {
-          saveToHistory(data);
+      if (hasAppAccess(appSession.getSession())) {
+        saveToHistory(data);
       }
     } catch (err) {
       console.error(err);
-      setError("Failed to synthesize universe from research data.");
+      setError('Failed to synthesize universe from research data.');
       setStage('research_view');
     }
   };
@@ -147,72 +136,91 @@ const App: React.FC = () => {
     setStage('view');
   };
 
-  const handleSignOut = () => {
-    const auth = getAuth();
-    if (user?.uid === 'demo-archivist') {
-        setUser(null);
-        if (auth) {
-            // @ts-ignore
-            auth.currentUser = null;
+  const handleSignOut = async () => {
+    const current = appSession.getSession();
+    if (current?.kind === 'firebase') {
+      const auth = getAuth();
+      if (auth) {
+        try {
+          await firebaseSignOut(auth);
+        } catch (err) {
+          console.warn('[Aether] Firebase sign-out failed', err);
         }
-    } else {
-        if (auth) signOut(auth);
+      }
     }
+    signOut();
+    setIsDashboardOpen(false);
+    setIsAuthModalOpen(true);
   };
 
-  // Extract colors for the background
-  const activeColors = universeData?.colors.map(c => c.hex);
+  const activeColors = universeData?.colors.map((c) => c.hex);
+  const sessionLabel = session?.kind === 'demo' ? session.email : session?.email || session?.displayName;
 
   return (
     <div className="min-h-screen text-slate-100 selection:bg-cyan-500/30 selection:text-cyan-100 relative overflow-hidden">
-
-      {/* Global "Living" Background at z-0 */}
       <DynamicBackground colors={activeColors} />
 
-      {/* Auth & Menu Bar (Fixed Top Left) */}
       <div className="fixed top-6 left-6 z-[100] flex items-center gap-3">
-        {user ? (
-            <>
-                <div className="relative group">
-                    <button className="w-10 h-10 rounded-full bg-slate-900/50 backdrop-blur border border-white/10 flex items-center justify-center text-cyan-400 hover:bg-white/10 transition-colors">
-                        <UserIcon size={18} />
-                    </button>
-                    <div className="absolute top-12 left-0 w-48 bg-slate-900 border border-white/10 rounded-xl shadow-xl p-2 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-300 transform translate-y-2 group-hover:translate-y-0">
-                         <div className="px-3 py-2 text-xs text-slate-400 border-b border-white/5 mb-1 truncate">
-                             {user.email}
-                         </div>
-                         <button
-                            onClick={() => { setDashboardTab('history'); setIsDashboardOpen(true); }}
-                            className="w-full text-left px-3 py-2 text-xs text-white hover:bg-white/5 rounded flex items-center gap-2"
-                        >
-                             <Clock size={14} /> History
-                         </button>
-                         <button
-                            onClick={() => { setDashboardTab('saved'); setIsDashboardOpen(true); }}
-                            className="w-full text-left px-3 py-2 text-xs text-white hover:bg-white/5 rounded flex items-center gap-2"
-                        >
-                             <Bookmark size={14} /> Saved
-                         </button>
-                         <button
-                            onClick={handleSignOut}
-                            className="w-full text-left px-3 py-2 text-xs text-red-400 hover:bg-red-900/20 rounded flex items-center gap-2 mt-1"
-                        >
-                             <LogOut size={14} /> Sign Out
-                         </button>
-                    </div>
+        {hasAccess && session ? (
+          <>
+            <div className="relative group">
+              <button
+                type="button"
+                className="w-10 h-10 rounded-full bg-slate-900/50 backdrop-blur border border-white/10 flex items-center justify-center text-cyan-400 hover:bg-white/10 transition-colors"
+                aria-label="Account menu"
+              >
+                <UserIcon size={18} />
+              </button>
+              <div className="absolute top-12 left-0 w-48 bg-slate-900 border border-white/10 rounded-xl shadow-xl p-2 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-300 transform translate-y-2 group-hover:translate-y-0">
+                <div className="px-3 py-2 text-xs text-slate-400 border-b border-white/5 mb-1 truncate">
+                  {sessionLabel}
+                  {session.kind === 'demo' && (
+                    <span className="block text-[10px] text-cyan-500/80 uppercase tracking-wider mt-0.5">
+                      Demo · local only
+                    </span>
+                  )}
                 </div>
-            </>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDashboardTab('history');
+                    setIsDashboardOpen(true);
+                  }}
+                  className="w-full text-left px-3 py-2 text-xs text-white hover:bg-white/5 rounded flex items-center gap-2"
+                >
+                  <Clock size={14} /> History
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDashboardTab('saved');
+                    setIsDashboardOpen(true);
+                  }}
+                  className="w-full text-left px-3 py-2 text-xs text-white hover:bg-white/5 rounded flex items-center gap-2"
+                >
+                  <Bookmark size={14} /> Saved
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  className="w-full text-left px-3 py-2 text-xs text-red-400 hover:bg-red-900/20 rounded flex items-center gap-2 mt-1"
+                >
+                  <LogOut size={14} /> Sign Out
+                </button>
+              </div>
+            </div>
+          </>
         ) : (
-            <button
-                onClick={() => setIsAuthModalOpen(true)}
-                className="px-4 py-2 rounded-full bg-slate-900/50 backdrop-blur border border-white/10 text-xs font-bold uppercase tracking-widest hover:bg-white/10 transition-colors flex items-center gap-2"
-            >
-                <UserIcon size={14} /> Sign In
-            </button>
+          <button
+            type="button"
+            onClick={() => setIsAuthModalOpen(true)}
+            className="px-4 py-2 rounded-full bg-slate-900/50 backdrop-blur border border-white/10 text-xs font-bold uppercase tracking-widest hover:bg-white/10 transition-colors flex items-center gap-2"
+          >
+            <UserIcon size={14} /> Sign In
+          </button>
         )}
       </div>
 
-      {/* Content Layer at z-10 */}
       <div className="relative z-10">
         {stage === 'input' && (
           <>
@@ -224,9 +232,9 @@ const App: React.FC = () => {
               setLanguage={setLanguage}
             />
             {error && (
-               <div className="fixed bottom-10 left-1/2 -translate-x-1/2 bg-red-900/80 border border-red-500 text-white px-6 py-3 rounded-lg backdrop-blur-md animate-fade-in z-50">
-                 {error}
-               </div>
+              <div className="fixed bottom-10 left-1/2 -translate-x-1/2 bg-red-900/80 border border-red-500 text-white px-6 py-3 rounded-lg backdrop-blur-md animate-fade-in z-50">
+                {error}
+              </div>
             )}
           </>
         )}
@@ -256,6 +264,8 @@ const App: React.FC = () => {
         isOpen={isAuthModalOpen}
         onClose={() => setIsAuthModalOpen(false)}
         onDemoLogin={handleDemoLogin}
+        isFirebaseConfigured={isFirebaseConfigured}
+        demoBusy={demoBusy}
       />
 
       <Dashboard
@@ -266,7 +276,6 @@ const App: React.FC = () => {
       />
 
       <OfflineIndicator />
-
     </div>
   );
 };

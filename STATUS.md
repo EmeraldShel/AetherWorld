@@ -41,12 +41,15 @@ redesigning the product or expanding scope.
 
 ## Auth / persistence
 
-- Demo user: localStorage
+- Authoritative session: `services/session` (`demo` | `firebase` | null)
+- Demo mode: localStorage session (`aetherworld.session.v1`) + local universes (`aetherworld.universes.v1:<userId>`)
+- Demo entry does **not** require Firebase and does **not** mutate `auth.currentUser`
 - Real Firebase: optional via `VITE_FIREBASE_*` — not required for Phase 0
 
 ## Visual acceptance
 
-- Status: **human_visual_acceptance_pending**
+- Status: **human_visual_acceptance_pending** (demo auth repair engineering complete; browser confirmation pending)
+- Defect addressed: demo mode blocked by Firebase/`auth.currentUser` coupling
 - Automated browser tooling was unavailable during Phase 0 close
 - Engineering fixture API checks passed; UI screenshot pass remains a human check
 
