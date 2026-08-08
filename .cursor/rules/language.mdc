@@ -1,0 +1,30 @@
+---
+description: English-only development language for AetherWorld
+alwaysApply: true
+---
+
+# English-only development
+
+Always communicate in English in this project unless the user explicitly requests another language.
+
+Keep the following in English:
+
+- Code comments
+- README and documentation
+- Server prompts and logs
+- UI labels, status messages, and error messages (unless localized via the app's language selector)
+- Agent responses and final reports
+
+## Supported app output languages
+
+The app language selector supports: English, Turkish, German, Japanese.
+
+- JSON field names must always be English.
+- Generated user content may appear in the selected supported language only.
+- Do not add Chinese unless the user explicitly requests Chinese support.
+
+## Phase 0 AI policy
+
+- Default to mock/fixture providers.
+- Never enable billable AI unless `AETHERWORLD_ALLOW_BILLABLE_AI=true`.
+- Never put provider secrets in `VITE_*` variables or client bundles.
